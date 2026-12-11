@@ -2088,7 +2088,7 @@ export const animations: AnimationConfig[] = [
     id: "plasmic-deep-sea-medusas",
     name: "Plasmic Deep-Sea Medusas",
     description:
-      "Translucent abyssal medusas breathe, ascend, and trail charged tendrils through caustic haze and marine snow.",
+      "Abyssal medusas dart, dive, and roll through the dark, trailing plasma flames, sparks, and charged tendrils.",
     fragment: plasmicDeepSeaMedusasFrag,
     resolutionUniform: "uResolution",
     timeUniform: "uTime",

@@ -64,13 +64,32 @@ float fbm(vec2 point) {
 }
 
 vec3 medusaPalette(float phase) {
-  return 0.5 + 0.5 * cos(TAU * (phase * vec3(0.82, 1.0, 0.61) + vec3(0.03, 0.3, 0.66)));
+  vec3 spectrum = 0.5 + 0.5 * cos(TAU * (phase + vec3(0.0, 0.33, 0.67)));
+  return 0.08 + 0.92 * spectrum * spectrum;
+}
+
+float plasmaSparks(float angle, float radius, float time, float id) {
+  const float sectors = 27.0;
+  float sweptAngle = angle / TAU + radius * 0.18 - time * 0.045;
+  float sector = fract(sweptAngle) * sectors;
+  float seed = hash21(vec2(floor(sector), id + 13.0));
+  float sectorOffset = fract(sector);
+  float flight = fract(time * (0.52 + 0.65 * seed) + seed * 13.0);
+  float sparkRadius = 0.245 + flight * (0.26 + seed * 0.22);
+  float along = (radius - sparkRadius) * (75.0 - 35.0 * flight);
+  float across = (sectorOffset - mix(0.28, 0.72, seed)) * 10.0;
+  vec2 sparkPoint = vec2(along, across);
+  float spark = exp(-dot(sparkPoint, sparkPoint));
+  return spark * smoothstep(0.0, 0.12, flight) * (1.0 - smoothstep(0.45, 1.0, flight))
+    * smoothstep(0.0, 0.18, sectorOffset) * (1.0 - smoothstep(0.82, 1.0, sectorOffset));
 }
 
 void main() {
   vec2 point = (gl_FragCoord.xy * 2.0 - uResolution.xy) / uResolution.y;
   point *= uZoom;
   float time = uTime * uTimeScale;
+  float aspect = uResolution.x / uResolution.y;
+  float pixelSize = 2.0 * uZoom / uResolution.y;
 
   float depthNoise = fbm(point * 1.25 + vec2(time * 0.018, -time * 0.025));
   float verticalDepth = clamp(gl_FragCoord.y / uResolution.y, 0.0, 1.0);
@@ -84,7 +103,6 @@ void main() {
 
   vec3 medusaLight = vec3(0.0);
   float medusaMask = 0.0;
-  float electricContact = 0.0;
 
   for (int medusaIndex = 0; medusaIndex < 8; medusaIndex++) {
     if (medusaIndex >= uMedusaCount) {
@@ -95,87 +113,120 @@ void main() {
     float randomA = hash11(fi + 3.0);
     float randomB = hash11(fi + 27.0);
     float randomC = hash11(fi + 61.0);
-    float phase = randomA * TAU;
-    float depth = 0.55 + randomC * 0.65;
-    float travel = 2.9 + uTentacleLength * 0.35;
-    float rise = time * uRiseSpeed * (0.075 + randomB * 0.055);
+    float phase = fi * 2.399963 + randomA * 1.5;
+    float swimRate = 0.83 + randomB * 0.69;
+    float dartRate = 1.85 + randomC * 0.9;
+    float sweep = time * swimRate + phase;
+    float dart = time * dartRate - phase * 1.7;
+    float riseCycle = fract((time * uRiseSpeed * (0.58 + randomA * 0.32) + phase) / TAU);
+    float rise = smoothstep(0.0, 0.72, riseCycle) - smoothstep(0.72, 1.0, riseCycle);
+    float crossCurrent = cos(sweep) * 0.68 * swimRate + cos(dart) * 0.19 * dartRate;
     vec2 center = vec2(
-      (randomA - 0.5) * 1.85 + sin(time * 0.12 + phase) * 0.12,
-      mod(randomB * travel + rise + travel * 0.5, travel) - travel * 0.5
+      clamp(aspect, 0.45, 3.0) * (0.68 * sin(sweep) + 0.19 * sin(dart)),
+      0.1 + 0.92 * (rise - 0.5) + 0.35 * cos(dart + randomB * TAU)
     );
+    float depth = 0.87 + 0.18 * randomC + 0.23 * cos(sweep * 0.67 + phase);
     float scale = uBellSize * depth;
-    vec2 local = (point - center) / max(scale, 0.05);
+    float breathing = sin(time * (2.7 + randomB * 1.6) * uPulse + phase);
+    float bank = -crossCurrent * 0.7 + sin(dart + phase) * 0.34;
+    vec2 local = rotate2d(bank) * ((point - center) / scale);
+    local *= vec2(1.0 + breathing * 0.16, 1.0 - breathing * 0.21);
 
-    float breathing = sin(time * (0.9 + randomB * 0.55) * uPulse + phase);
-    local.x *= 1.0 + breathing * 0.08;
-    local.y *= 1.0 - breathing * 0.1;
-    local = rotate2d(sin(time * 0.19 + phase) * 0.08) * local;
+    // Both the corona and the longest possible sweep of the tendrils fit inside this bound.
+    float tailWidth = 0.32 + uTentacleSway * 0.45;
+    if (abs(local.x) > max(0.85, tailWidth) || local.y > 0.88 || local.y < -uTentacleLength) {
+      continue;
+    }
+
+    float plasmaTime = time * (1.0 + randomB * 0.7);
+    float eruption = 0.35 + 0.65 * pow(0.5 + 0.5 * sin(plasmaTime * 2.1 + phase), 3.0);
+    float antialias = max(pixelSize / scale, 0.0015);
 
     float radius = length(vec2(local.x, (local.y - 0.025) * 0.9));
     float skirtY = -0.075
       + 0.018 * cos(local.x * 68.0 + phase)
       + breathing * 0.012;
     float domeDistance = radius - 0.235;
-    float antialias = max(fwidth(domeDistance), 0.0015);
     float dome = 1.0 - smoothstep(-antialias, antialias, domeDistance);
     float aboveSkirt = smoothstep(skirtY - antialias, skirtY + antialias, local.y);
     float bellBody = dome * aboveSkirt;
-    float domeEdge = exp(-max(abs(domeDistance) - antialias, 0.0) * 80.0) * aboveSkirt;
-    float skirtEdge = exp(-abs(local.y - skirtY) * 105.0)
+    float domeEdge = exp(-abs(domeDistance) / (0.012 + antialias)) * aboveSkirt;
+    float skirtEdge = exp(-abs(local.y - skirtY) / (0.008 + antialias))
       * (1.0 - smoothstep(0.19, 0.245, abs(local.x)));
 
-    float bellAngle = atan(local.y - 0.015, local.x);
-    float ribs = pow(1.0 - abs(sin(bellAngle * float(uBellRibs) + phase)), 18.0);
+    vec2 bellPoint = local - vec2(0.0, 0.025);
+    float bellAngle = atan(bellPoint.y, bellPoint.x);
+    float ribs = pow(1.0 - abs(sin(bellAngle * float(uBellRibs) + phase + radius * 3.0)), 12.0);
     ribs *= bellBody * smoothstep(0.035, 0.22, radius);
     float organRing = exp(-abs(length(local * vec2(0.82, 1.55)) - 0.082) * 95.0) * bellBody;
     float organCore = exp(-length(local * vec2(0.75, 1.5)) * 52.0) * bellBody;
 
-    float tentacleGlow = 0.0;
-    float oralArms = 0.0;
-    float tentacleCount = float(uTentacles);
-    for (int tentacleIndex = 0; tentacleIndex < 10; tentacleIndex++) {
-      if (tentacleIndex >= uTentacles) {
-        break;
-      }
-      float fj = float(tentacleIndex);
-      float anchor = (fj / max(tentacleCount - 1.0, 1.0) - 0.5) * 0.34;
-      float tailProgress = clamp((-local.y - 0.06) / max(uTentacleLength - 0.06, 0.05), 0.0, 1.0);
-      float strandPhase = phase + fj * 1.73;
-      float strandX = anchor
-        + sin(local.y * (8.0 + randomC * 5.0) - time * (1.1 + randomA) + strandPhase)
-          * uTentacleSway * (0.014 + tailProgress * 0.058)
-        + sin(local.y * 21.0 + time * 0.45 + fj) * uTentacleSway * 0.008;
-      float verticalMask = smoothstep(-uTentacleLength, -uTentacleLength + 0.12, local.y)
-        * (1.0 - smoothstep(-0.055, -0.015, local.y));
-      float strand = exp(-abs(local.x - strandX) * (105.0 - tailProgress * 32.0));
-      strand *= verticalMask * (1.0 - tailProgress * 0.55);
-      float travelingCharge = 0.55 + 0.45 * pow(
-        1.0 - abs(sin(local.y * 18.0 - time * 2.4 + strandPhase)),
-        5.0
-      );
-      tentacleGlow += strand * travelingCharge;
+    float hue = uHue + randomA * 0.55 + time * 0.018;
+    vec3 coldColor = medusaPalette(hue + 0.38);
+    vec3 hotColor = medusaPalette(hue) * 0.82 + vec3(0.18, 0.025, 0.055);
+    vec3 whiteHeat = mix(hotColor, vec3(1.0, 0.91, 0.82), 0.78);
+    float intensity = mix(0.75, 1.15, randomC);
+    float membrane = bellBody * (0.09 + depthNoise * 0.14) * uTransparency;
+    vec3 light = coldColor * (ribs * 0.46 + organRing * 0.85);
+    light += whiteHeat * organCore * (1.3 + eruption);
+    light += mix(hotColor, whiteHeat, eruption * 0.75) * (domeEdge + skirtEdge * 0.9);
 
-      if (tentacleIndex < 3) {
-        float armAnchor = (fj - 1.0) * 0.055;
-        float armX = armAnchor + sin(local.y * 6.5 - time + strandPhase) * uTentacleSway * 0.045;
-        oralArms += exp(-abs(local.x - armX) * 48.0) * verticalMask
-          * (1.0 - smoothstep(0.15, 0.72, tailProgress));
-      }
+    if (radius < 0.76 && local.y > -0.24) {
+      vec2 flamePoint = bellPoint * 18.0 - vec2(0.45, 2.6) * plasmaTime;
+      float turbulence = noise(flamePoint + phase) * 0.72
+        + noise(flamePoint * 2.3 + vec2(plasmaTime, -phase)) * 0.28;
+      float tongue = 0.5 + 0.5 * sin(bellAngle * 11.0 - radius * 24.0 + plasmaTime * 3.4 + turbulence * 5.0);
+      float reach = (0.12 + 0.24 * eruption) * (0.32 + 0.68 * tongue) * (0.45 + turbulence);
+      float outsideBell = smoothstep(-0.02, 0.018, domeDistance);
+      float aboveRim = smoothstep(-0.24, 0.015, local.y);
+      float corona = outsideBell * aboveRim * (1.0 - smoothstep(0.0, reach, domeDistance));
+      float filament = 1.0 - abs(sin(bellAngle * 19.0 + radius * 31.0 - plasmaTime * 4.2 + turbulence * 7.0));
+      float veins = bellBody * filament * filament * smoothstep(0.02, 0.2, radius);
+      float heat = pow(filament, 4.0) * (0.45 + turbulence);
+      float sparks = plasmaSparks(bellAngle, radius, plasmaTime, fi) * aboveRim;
+      float halo = exp(-max(domeDistance, 0.0) * 8.5) * aboveRim
+        * (1.0 - smoothstep(0.49, 0.76, radius));
+
+      light += coldColor * (halo * 0.14 + veins * 0.45);
+      light += hotColor * (corona * (0.36 + turbulence * 0.62) + halo * eruption * 0.16);
+      light += whiteHeat * (corona * heat * (0.55 + eruption * 1.2) + veins * 0.22);
+      light += mix(hotColor, whiteHeat, 0.65) * sparks * (0.9 + eruption * 1.75);
     }
 
-    float intensity = mix(0.5, 1.15, randomC);
-    vec3 bellColor = medusaPalette(uHue + randomA * 0.42 + time * 0.012);
-    vec3 organColor = medusaPalette(uHue + 0.55 + randomB * 0.23 - time * 0.018);
-    float membrane = bellBody * (0.08 + depthNoise * 0.12) * uTransparency;
-    float brightEdge = domeEdge + skirtEdge + ribs * 0.62;
+    float tentacleGlow = 0.0;
+    if (local.y < -0.015 && local.y > -uTentacleLength && abs(local.x) < tailWidth) {
+      float tailProgress = clamp((-local.y - 0.065) / (uTentacleLength - 0.065), 0.0, 1.0);
+      float sway = uTentacleSway * tailProgress;
+      float wake = (-crossCurrent * 0.12 + sin(tailProgress * 5.0 - dart) * 0.105) * sway;
+      float fade = (1.0 - smoothstep(-0.055, -0.015, local.y)) * (1.0 - tailProgress * 0.4);
+      float chargeGlow = 0.0;
+      float tailHalo = 0.0;
+      for (int tentacleIndex = 0; tentacleIndex < 10; tentacleIndex++) {
+        if (tentacleIndex >= uTentacles) {
+          break;
+        }
+        float fj = float(tentacleIndex);
+        float strandPhase = phase + fj * 1.73;
+        float anchor = fj / max(float(uTentacles - 1), 1.0) - 0.5;
+        float strandX = anchor * (0.34 + tailProgress * 0.13) + wake;
+        strandX += sway * (sin(local.y * 13.0 + plasmaTime * 4.0 + strandPhase) * 0.13
+          + sin(local.y * 32.0 - plasmaTime * 5.7 + strandPhase) * 0.036);
+        float tip = 0.79 + 0.21 * sin(strandPhase) * sin(strandPhase);
+        float strandFade = fade * (1.0 - smoothstep(tip - 0.20, tip, tailProgress));
+        float distance = abs(local.x - strandX);
+        float strand = exp(-distance / (0.005 + antialias)) * strandFade;
+        float charge = pow(0.5 + 0.5 * sin(tailProgress * 29.0 - plasmaTime * 9.4 + strandPhase), 8.0);
+        tentacleGlow += strand;
+        chargeGlow += strand * charge;
+        tailHalo += exp(-distance * 38.0) * strandFade * (0.075 + charge * 0.19);
+      }
+      light += coldColor * tailHalo;
+      light += mix(hotColor, coldColor, 0.25) * tentacleGlow * 0.57;
+      light += whiteHeat * chargeGlow * (0.85 + eruption);
+    }
 
-    medusaLight += bellColor * membrane * intensity;
-    medusaLight += bellColor * brightEdge * uGlow * intensity;
-    medusaLight += organColor * (organRing + organCore * 1.5) * uGlow * intensity;
-    medusaLight += mix(bellColor, organColor, 0.45) * tentacleGlow * uGlow * 0.78 * intensity;
-    medusaLight += organColor * oralArms * uGlow * 0.42 * intensity;
+    medusaLight += (light * uGlow + coldColor * membrane) * intensity;
     medusaMask += bellBody * 0.18 + tentacleGlow * 0.06;
-    electricContact += brightEdge * tentacleGlow;
   }
 
   vec2 snowPoint = point * vec2(15.0, 11.0) + vec2(0.0, time * (0.18 + uRiseSpeed * 0.12));
@@ -189,8 +240,7 @@ void main() {
   color *= 1.0 - clamp(medusaMask, 0.0, 0.42);
   color += medusaLight;
   color += vec3(0.42, 0.78, 1.0) * snow * uMarineSnow * 0.65;
-  color += vec3(0.75, 0.88, 1.0) * electricContact * uGlow * 0.55;
-  color *= 1.0 - smoothstep(0.65, 1.75, length(point)) * 0.34;
+  color *= 1.0 - smoothstep(0.65, 1.75, length(point * vec2(1.0 / max(1.0, aspect), 1.0))) * 0.3;
   color = 1.0 - exp(-color * 1.3);
   color = pow(max(color, 0.0), vec3(0.86));
   outColor = vec4(color, 1.0);
