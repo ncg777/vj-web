@@ -4,7 +4,8 @@ import fragment from "./shaders/distortion.frag?raw";
 
 export class Distortion {
   enabled = false;
-  mode = 0;
+  mode = 3;
+  impact = 1;
   amount = 0.65;
   scale = 4;
   color = 0.35;
@@ -19,6 +20,7 @@ export class Distortion {
   private height = 0;
   private index = 0;
   private lastTime = -1;
+  private motion: WebGLTexture;
   private spectrum: WebGLTexture;
 
   constructor(private gl: WebGL2RenderingContext, private vao: WebGLVertexArrayObject) {
@@ -31,7 +33,11 @@ export class Distortion {
       void main() { color = texture(uImage, gl_FragCoord.xy / uResolution); }
     `);
     this.copyUniforms = getUniformLocations(gl, this.copyProgram, ["uImage", "uResolution"]);
-    this.uniforms = getUniformLocations(gl, this.program, ["uScene", "uHistory", "uSpectrum", "uResolution", "uTime", "uAmount", "uScale", "uColor", "uPersistence", "uSensitivity", "uMode", "uHasAudio", "uDelta"]);
+    this.uniforms = getUniformLocations(gl, this.program, ["uScene", "uHistory", "uSpectrum", "uMotion", "uImpact", "uResolution", "uTime", "uAmount", "uScale", "uColor", "uPersistence", "uSensitivity", "uMode", "uHasAudio", "uDelta"]);
+    this.motion = gl.createTexture()!;
+    gl.bindTexture(gl.TEXTURE_2D, this.motion);
+    this.configureTexture();
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, 64, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
     this.spectrum = gl.createTexture()!;
     gl.bindTexture(gl.TEXTURE_2D, this.spectrum);
     this.configureTexture();
@@ -73,7 +79,7 @@ export class Distortion {
     return this.targets[0].fbo;
   }
 
-  finish(time: number, bands: Float32Array, hasAudio: boolean) {
+  finish(time: number, bands: Float32Array, motion: Uint8Array, hasAudio: boolean) {
     const gl = this.gl, u = this.uniforms;
     const delta = this.lastTime < 0 ? 1 / 60 : Math.max(0, time - this.lastTime);
     if (this.lastTime < 0 || delta > 0.25 || time < this.lastTime) {
@@ -91,6 +97,11 @@ export class Distortion {
       gl.activeTexture(gl.TEXTURE0 + i); gl.bindTexture(gl.TEXTURE_2D, texture);
     });
     gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, 64, 1, gl.RED, gl.FLOAT, bands);
+    gl.activeTexture(gl.TEXTURE3);
+    gl.bindTexture(gl.TEXTURE_2D, this.motion);
+    if (this.mode >= 3 && hasAudio) gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, 64, 1, gl.RGBA, gl.UNSIGNED_BYTE, motion);
+    gl.uniform1i(u.uMotion, 3);
+    gl.uniform1f(u.uImpact, this.impact);
     gl.uniform1i(u.uScene, 0); gl.uniform1i(u.uHistory, 1); gl.uniform1i(u.uSpectrum, 2);
     gl.uniform2f(u.uResolution, this.width, this.height);
     gl.uniform1f(u.uTime, time); gl.uniform1f(u.uAmount, this.amount);

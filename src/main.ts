@@ -821,7 +821,7 @@ function renderSingleFrame(animation: AnimationConfig, time: number, width: numb
   if (!isOfflineRendering) previousPreviewTime = time;
   const target = distortion.begin(width, height);
   renderSceneFrame(animation, time, width, height, target);
-  if (target) distortion.finish(time, soundtrack.sample(time), !!soundtrack.buffer);
+  if (target) distortion.finish(time, soundtrack.sample(time), soundtrack.history, !!soundtrack.buffer);
 }
 
 function renderFrame(now: number) {
