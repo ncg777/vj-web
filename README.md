@@ -107,12 +107,28 @@ elsewhere install Chromium with `npx playwright install chromium`. Set
 
 ## Psychedelic distortion and optional soundtrack
 
-Enable **Psychedelic distortion** to process any scene through an independent
-visual layer. Scene parameters are not changed. Choose **Liquid warp** for flowing
-displacement and spectral ripples, **Spectral kaleidoscope** for twisting radial
-folds, or **Psychedelic feedback** for swirling trails and echoes. Adjust intensity,
-pattern scale, color separation, trail persistence (feedback mode), and audio
-sensitivity. Intensity zero bypasses the layer entirely. Distortion is off by default.
+Open **Soundtrack**, load a file and press **Play**. Enable **Psychedelic
+distortion** on any scene. Start with **Shockwave** on Interference Ripple Duet
+and turn the scene's speed down to zero to see the music move the entire picture.
+
+| Style | What to watch for |
+| --- | --- |
+| Shockwave | Bass pushes the camera forward. Each new attack sends a ring of compression and refraction across the frame. |
+| Resonant silk | Bass and mids pull the image along crossing waves. Highs add fine pleats. Try this on a slow pad or a drone. |
+| Prism fault | Individual glass tiles pivot to different frequencies and slide apart on hits. Pattern scale sets the tile density. |
+| Gravity well | Bass deepens a central lens, mids drive the spiral, and treble reveals a counter-rotating image along its rim. |
+
+Watch the **Bass**, **Mids**, **Highs** and **Attack** meters while adjusting
+**Audio sensitivity**. Increase **Attack impact** to emphasize sudden changes
+over sustained sound, or set it to zero for a smoother response. Raise **Wave
+memory** for longer travel times across the frame. A short memory works well
+for fast percussion. The four styles read up to a second of the track's recent
+history at each frame, so their response stays synchronized when seeking or
+changing export FPS. They settle back to the original scene in sustained silence.
+
+The **Classic** group retains **Liquid warp**, **Spectral kaleidoscope** and
+**Psychedelic feedback** with its **Trail persistence** control. Distortion is
+off by default. Intensity zero bypasses the layer. Scene parameters stay intact.
 
 Audio is optional: without a file, the effects animate on their own. Load a local
 audio file to drive their spatial patterns with its frequency spectrum. Files stay

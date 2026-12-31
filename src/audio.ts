@@ -4,6 +4,9 @@ export class Soundtrack {
   buffer?: AudioBuffer;
   private url?: string;
   private frames: Float32Array = new Float32Array();
+  private motion = new Float32Array(0);
+  // RGBA texels from the current instant back through the previous second.
+  readonly history = new Uint8Array(64 * 4);
   private generation = 0;
   private context?: AudioContext;
   private destination?: MediaStreamAudioDestinationNode;
@@ -25,6 +28,7 @@ export class Soundtrack {
     this.player.src = this.url;
     this.buffer = buffer;
     this.frames = frames;
+    this.motion = motionTimeline(frames);
     if (!this.destination) {
       const source = context.createMediaElementSource(this.player);
       this.destination = context.createMediaStreamDestination();
@@ -46,6 +50,7 @@ export class Soundtrack {
     this.url = undefined;
     this.buffer = undefined;
     this.frames = new Float32Array();
+    this.motion = new Float32Array(0);
   }
 
   async play() { await this.context?.resume(); await this.player.play(); }
@@ -54,6 +59,7 @@ export class Soundtrack {
 
   sample(time: number): Float32Array {
     this.bands.fill(0);
+    this.history.fill(0);
     if (!this.buffer) return this.bands;
     const duration = this.buffer.duration;
     if (time >= duration && !this.player.loop) return this.bands;
@@ -63,8 +69,46 @@ export class Soundtrack {
     const b = Math.min(count - 1, a + 1);
     const blend = position - Math.floor(position);
     for (let i = 0; i < 64; i++) this.bands[i] = this.frames[a * 64 + i] * (1 - blend) + this.frames[b * 64 + i] * blend;
+    // Sample by soundtrack time, including after a seek or a dropped preview frame.
+    for (let age = 0; age < 64 && age <= a; age++) {
+      const i = (a - age) * 4, j = Math.min(count - 1, a - age + 1) * 4;
+      for (let k = 0; k < 4; k++) {
+        this.history[age * 4 + k] = Math.round(255 * (this.motion[i + k] * (1 - blend) + this.motion[j + k] * blend));
+      }
+    }
     return this.bands;
   }
+}
+
+// Split the logarithmic spectrum near 180 Hz and 2.7 kHz. Combine RMS with
+// peak energy so both a narrow tone and a wide wash can drive the image.
+export function motionTimeline(frames: Float32Array) {
+  const motion = new Float32Array(frames.length / 64 * 4);
+  const edges = [0, 18, 45, 64];
+  const average = [0, 0, 0];
+  let hit = 0;
+  for (let i = 0, j = 0; i < frames.length; i += 64, j += 4) {
+    let attack = 0;
+    for (let k = 0; k < 3; k++) {
+      let power = 0, peak = 0, flux = 0;
+      for (let b = edges[k]; b < edges[k + 1]; b++) {
+        const v = frames[i + b];
+        power += v * v;
+        peak = Math.max(peak, v);
+        // Positive spectral flux over 50 ms catches attacks even over a drone.
+        const rise = Math.max(0, v - (i >= 192 ? frames[i + b - 192] : 0));
+        flux += rise * rise;
+      }
+      const width = edges[k + 1] - edges[k];
+      const level = 0.6 * Math.sqrt(power / width) + 0.4 * peak;
+      average[k] += (level - average[k]) * 0.035;
+      motion[j + k] = Math.min(1, level + 0.8 * Math.max(0, level - average[k]));
+      attack = Math.max(attack, Math.sqrt(flux / width));
+    }
+    hit = Math.max(hit * 0.80, Math.min(1, 3.5 * Math.max(0, attack - 0.012)));
+    motion[j + 3] = hit;
+  }
+  return motion;
 }
 
 // Windowed FFT, logarithmic frequency bins, and a short release envelope.

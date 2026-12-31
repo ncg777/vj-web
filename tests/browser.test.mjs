@@ -5,6 +5,16 @@ import { join } from "node:path";
 import { chromium } from "playwright";
 import { startServer, waitForExport } from "./helpers.mjs";
 
+const captureFrame = page => page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => {
+  // Sample immediately after the app's draw, before WebGL clears the drawing buffer.
+  const canvas = document.createElement("canvas");
+  canvas.width = 160; canvas.height = 120;
+  const context = canvas.getContext("2d");
+  context.drawImage(document.querySelector("#gl-canvas"), 0, 0, 160, 120);
+  resolve(Array.from(context.getImageData(0, 0, 160, 120).data).filter((_, i) => i % 4 !== 3));
+})));
+const difference = (a, b) => a.reduce((sum, value, i) => sum + Math.abs(value - b[i]), 0) / a.length;
+
 test("interference scenes render, animate, freeze and respond to phase and seed controls", { timeout: 120_000 }, async (t) => {
   const { call, connection } = await startServer(t);
   const browser = await chromium.launch({
@@ -19,15 +29,7 @@ test("interference scenes render, animate, freeze and respond to phase and seed 
   await page.getByText("MCP: connected", { exact: true }).waitFor();
   const scenes = await call("list_scenes", { query: "interference" });
   assert.equal(scenes.length, 4);
-  const capture = () => page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => {
-    // Sample immediately after the app's draw, before WebGL clears the drawing buffer.
-    const canvas = document.createElement("canvas");
-    canvas.width = 160; canvas.height = 120;
-    const context = canvas.getContext("2d");
-    context.drawImage(document.querySelector("#gl-canvas"), 0, 0, 160, 120);
-    resolve(Array.from(context.getImageData(0, 0, 160, 120).data).filter((_, i) => i % 4 !== 3));
-  })));
-  const difference = (a, b) => a.reduce((sum, value, i) => sum + Math.abs(value - b[i]), 0) / a.length;
+  const capture = () => captureFrame(page);
   const fingerprints = [];
   for (const { id: sceneId, requiresFloatTargets } of scenes) {
     assert.equal(requiresFloatTargets, false);
@@ -143,6 +145,53 @@ function toneWav(rate, duration, frequencies, toneDuration = duration) {
   return wav;
 }
 
+test("reactive styles reshape a frozen scene by frequency and return to rest", { timeout: 120_000 }, async t => {
+  const { call, connection } = await startServer(t);
+  const browser = await chromium.launch({
+    channel: process.env.VJ_BROWSER_CHANNEL || (process.platform === "win32" ? "msedge" : undefined),
+    headless: true, args: ["--enable-unsafe-swiftshader"],
+  });
+  t.after(() => browser.close());
+  const page = await browser.newPage({ viewport: { width: 900, height: 600 } });
+  await page.goto(connection.url);
+  await page.getByText("MCP: connected", { exact: true }).waitFor();
+  const sceneId = "interference-ripple-duet";
+  await call("select_scene", { sceneId });
+  await call("set_parameters", { sceneId, values: { speed: 0, seed: 123 } });
+  const dry = await captureFrame(page);
+  const rate = 48000;
+  const wav = toneWav(rate, 4, [90], 0.4);
+  toneWav(rate, 0.4, [8000]).copy(wav, 44 + rate * 2 * 2, 44);
+  await page.locator("#soundtrack-controls summary").click();
+  await page.locator("#audio-file").setInputFiles({ name: "bands.wav", mimeType: "audio/wav", buffer: wav });
+  await page.getByText("bands.wav", { exact: true }).waitFor();
+  await page.locator("#distortion-enabled").check();
+  const seek = async time => {
+    await page.locator("#audio-seek").fill(time);
+    return captureFrame(page);
+  };
+  const styles = [];
+  for (const mode of ["3", "4", "5", "6"]) {
+    await page.locator("#distortion-mode").selectOption(mode);
+    const bass = await seek("0.16");
+    const highs = await seek("2.16");
+    const silence = await seek("3.9");
+    assert.ok(difference(silence, dry) < 1, mode + " must settle in silence");
+    assert.ok(difference(bass, dry) > 5, mode + " must respond to bass");
+    assert.ok(difference(highs, dry) > 5, mode + " must respond to treble");
+    assert.ok(difference(bass, highs) > 5, mode + " must distinguish bass and treble");
+    assert.ok(difference(bass, await seek("0.16")) < 1, mode + " must reproduce a seek");
+    for (const other of styles) assert.ok(difference(bass, other) > 5, "styles must differ");
+    styles.push(bass);
+  }
+  await page.locator("#distortion-mode").selectOption("3");
+  await page.locator("#distortion-impact").fill("0");
+  assert.ok(difference(styles[0], await captureFrame(page)) > 1, "impact must change the wave");
+  await page.locator("#distortion-sensitivity").fill("0");
+  assert.ok(difference(dry, await captureFrame(page)) < 1, "zero sensitivity stops motion");
+  assert.equal(await page.evaluate(() => document.querySelector("#gl-canvas").getContext("webgl2").getError()), 0);
+});
+
 test("optional distortion and audio soundtrack survive seek, looping and offline export", { timeout: 120_000 }, async (t) => {
   const { call, connection } = await startServer(t);
   const browser = await chromium.launch({
@@ -199,6 +248,7 @@ test("optional distortion and audio soundtrack survive seek, looping and offline
   await page.getByRole("button", { name: "Pause", exact: true }).waitFor();
   await page.locator("#audio-play").click();
   await page.locator("#audio-seek").fill("0.25");
+  await page.locator("#distortion-mode").selectOption("3");
   // Decode the MP4 soundtrack to verify actual audio, looping, and silent tail.
   const decode = async (data) => page.evaluate(async base64 => {
     const bytes = Uint8Array.from(atob(base64), c => c.charCodeAt(0));

@@ -9,8 +9,22 @@ export function createAudioPanel(sound: Soundtrack, distortion: Distortion, rese
     <label class="audio-check"><input id="distortion-enabled" type="checkbox"> Enable distortion</label>
     <div id="distortion-options" hidden>
     <label>Style <select id="distortion-mode" class="scene-select">
-      <option value="0">Liquid warp</option><option value="1">Spectral kaleidoscope</option><option value="2">Psychedelic feedback</option>
+      <optgroup label="Sound reactive">
+        <option value="3">Shockwave</option>
+        <option value="4">Resonant silk</option>
+        <option value="5">Prism fault</option>
+        <option value="6">Gravity well</option>
+      </optgroup>
+      <optgroup label="Classic">
+        <option value="0">Liquid warp</option>
+        <option value="1">Spectral kaleidoscope</option>
+        <option value="2">Psychedelic feedback</option>
+      </optgroup>
     </select></label>
+    <p id="distortion-note" class="audio-note"></p>
+    <div id="motion-levels" hidden>
+      ${["Bass", "Mids", "Highs", "Attack"].map(name => `<span>${name}<i></i></span>`).join("")}
+    </div>
     <div id="distortion-sliders"></div>
     </div>
     <details id="soundtrack-controls"><summary class="section-title">Soundtrack · optional</summary>
@@ -33,13 +47,29 @@ export function createAudioPanel(sound: Soundtrack, distortion: Distortion, rese
   const play = button("audio-play"), clear = button("audio-clear"), duration = button("audio-duration");
   const seek = input("audio-seek");
   let loading = false;
+  const mode = panel.querySelector<HTMLSelectElement>("#distortion-mode")!;
+  const note = panel.querySelector<HTMLElement>("#distortion-note")!;
+  const levels = panel.querySelector<HTMLElement>("#motion-levels")!;
+  const meters = levels.querySelectorAll("i");
+  const descriptions = [
+    "Flowing ripples follow local frequencies.",
+    "Bass rotates the mirrored wedges.",
+    "Earlier frames spiral into the scene.",
+    "Bass punches in. Each attack sends a pressure wave out to the edges.",
+    "Bass and mids pull in opposite directions. Highs ripple through the folds.",
+    "Each glass tile listens to a different frequency. Attacks slide them apart.",
+    "Bass pulls the image inward. Mids twist the lens and highs light up its rim.",
+  ];
   for (const [key, label, min, max, step] of [
     ["amount", "Intensity / mix", 0, 1, 0.01], ["scale", "Pattern scale", 1, 12, 0.1],
     ["color", "Color separation", 0, 1, 0.01], ["persistence", "Trail persistence", 0, 0.98, 0.01],
+    ["impact", "Attack impact", 0, 3, 0.05],
     ["sensitivity", "Audio sensitivity", 0, 4, 0.05],
   ] as const) {
     const labelEl = document.createElement("label");
-    labelEl.textContent = label;
+    const title = document.createElement("span");
+    title.textContent = label;
+    labelEl.append(title);
     const range = document.createElement("input");
     range.id = `distortion-${key}`; range.type = "range";
     range.min = String(min); range.max = String(max); range.step = String(step); range.value = String(distortion[key]);
@@ -52,15 +82,25 @@ export function createAudioPanel(sound: Soundtrack, distortion: Distortion, rese
     panel.querySelector<HTMLElement>("#distortion-options")!.hidden = !distortion.enabled;
     distortion.reset();
   };
-  panel.querySelector<HTMLSelectElement>("#distortion-mode")!.onchange = event => {
-    distortion.mode = Number((event.target as HTMLSelectElement).value); distortion.reset();
-  };
+  mode.value = String(distortion.mode);
+  function updateMode() {
+    distortion.mode = Number(mode.value);
+    const reactive = distortion.mode >= 3;
+    note.textContent = descriptions[distortion.mode];
+    input("distortion-impact").parentElement!.hidden = !reactive;
+    const persistence = input("distortion-persistence").parentElement!;
+    persistence.hidden = !reactive && distortion.mode !== 2;
+    persistence.firstElementChild!.textContent = reactive ? "Wave memory" : "Trail persistence";
+    distortion.reset();
+  }
+  mode.onchange = updateMode;
+  updateMode();
   input("audio-file").onchange = async () => {
     const file = input("audio-file").files?.[0];
     if (!file) return;
     loading = true; play.disabled = clear.disabled = duration.disabled = seek.disabled = true;
     input("audio-file").disabled = true;
-    status.textContent = "Analyzing soundtrack…";
+    status.textContent = "Analyzing soundtrack.";
     try {
       if (await sound.load(file)) {
         seek.max = String(sound.buffer!.duration);
@@ -95,6 +135,13 @@ export function createAudioPanel(sound: Soundtrack, distortion: Distortion, rese
     get loading() { return loading; },
     get includeAudio() { return input("audio-include").checked; },
     update() {
+      levels.hidden = !sound.buffer || !distortion.enabled || distortion.mode < 3;
+      if (!levels.hidden) {
+        meters.forEach((meter, i) => {
+          const drive = sound.history[i] / 255 * distortion.sensitivity * (i === 3 ? distortion.impact : 1);
+          meter.style.transform = `scaleX(${drive / (0.65 + drive)})`;
+        });
+      }
       play.textContent = sound.player.paused ? "Play" : "Pause";
       if (sound.buffer) seek.value = String(sound.player.currentTime);
       panel.querySelector("#audio-time")!.textContent = `${format(sound.player.currentTime)} / ${format(sound.buffer?.duration ?? 0)}`;
