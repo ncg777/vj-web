@@ -128,6 +128,21 @@ test("real browser controls scenes and exports a playable MP4 without a save dia
   assert.deepEqual(errors, []);
 });
 
+function toneWav(rate, duration, frequencies, toneDuration = duration) {
+  const channels = frequencies.length, stride = channels * 2;
+  const wav = Buffer.alloc(44 + Math.round(rate * duration) * stride);
+  wav.write("RIFF"); wav.writeUInt32LE(wav.length - 8, 4); wav.write("WAVEfmt ", 8);
+  wav.writeUInt32LE(16, 16); wav.writeUInt16LE(1, 20); wav.writeUInt16LE(channels, 22);
+  wav.writeUInt32LE(rate, 24); wav.writeUInt32LE(rate * stride, 28);
+  wav.writeUInt16LE(stride, 32); wav.writeUInt16LE(16, 34); wav.write("data", 36); wav.writeUInt32LE(wav.length - 44, 40);
+  frequencies.forEach((hz, channel) => {
+    for (let i = 0; i < Math.round(rate * toneDuration); i++) {
+      wav.writeInt16LE(Math.round(16000 * Math.sin(2 * Math.PI * hz * i / rate)), 44 + i * stride + channel * 2);
+    }
+  });
+  return wav;
+}
+
 test("optional distortion and audio soundtrack survive seek, looping and offline export", { timeout: 120_000 }, async (t) => {
   const { call, connection } = await startServer(t);
   const browser = await chromium.launch({
@@ -175,13 +190,7 @@ test("optional distortion and audio soundtrack survive seek, looping and offline
   assert.notDeepEqual(fingerprints[0], fingerprints[2]);
   // A one-second mono WAV: 110 Hz in the first half, silence in the second.
   await page.locator("#soundtrack-controls summary").click();
-  const rate = 48000;
-  const wav = Buffer.alloc(44 + rate * 2);
-  wav.write("RIFF"); wav.writeUInt32LE(wav.length - 8, 4); wav.write("WAVEfmt ", 8);
-  wav.writeUInt32LE(16, 16); wav.writeUInt16LE(1, 20); wav.writeUInt16LE(1, 22);
-  wav.writeUInt32LE(rate, 24); wav.writeUInt32LE(rate * 2, 28);
-  wav.writeUInt16LE(2, 32); wav.writeUInt16LE(16, 34); wav.write("data", 36); wav.writeUInt32LE(rate * 2, 40);
-  for (let i = 0; i < rate / 2; i++) wav.writeInt16LE(Math.round(Math.sin(i * 2 * Math.PI * 110 / rate) * 16000), 44 + i * 2);
+  const wav = toneWav(48000, 1, [110], 0.5);
   await page.locator("#audio-file").setInputFiles({ name: "pulse.wav", mimeType: "audio/wav", buffer: wav });
   await page.getByText("pulse.wav", { exact: true }).waitFor();
   await page.locator("#audio-duration").click();
@@ -240,4 +249,61 @@ test("optional distortion and audio soundtrack survive seek, looping and offline
   assert.equal((await call("get_state")).exporting, false);
   assert.equal(await page.evaluate(() => document.querySelector("#gl-canvas").getContext("webgl2").getError()), 0);
   assert.deepEqual(errors, []);
+});
+
+test("track-length MP4 preserves continuous stereo WAV audio across video frames", { timeout: 120_000 }, async (t) => {
+  const { call, connection } = await startServer(t);
+  const browser = await chromium.launch({
+    channel: process.env.VJ_BROWSER_CHANNEL || (process.platform === "win32" ? "msedge" : undefined),
+    headless: true, args: ["--enable-unsafe-swiftshader"],
+  });
+  t.after(() => browser.close());
+  const page = await browser.newPage({ viewport: { width: 900, height: 700 } });
+  await page.goto(connection.url);
+  await page.getByText("MCP: connected", { exact: true }).waitFor();
+  await call("select_scene", { sceneId: "neon" });
+  await page.locator("#soundtrack-controls summary").click();
+
+  // Distinct continuous tones make gaps, channel mixups and phase jumps measurable.
+  const frequencies = [440, 660];
+  const wav = toneWav(44100, 4.25, frequencies);
+  await page.locator("#audio-file").setInputFiles({ name: "stereo.wav", mimeType: "audio/wav", buffer: wav });
+  await page.getByText("stereo.wav", { exact: true }).waitFor();
+  await page.locator("#audio-duration").click();
+  const duration = Number(await page.locator("#offline-duration").inputValue());
+  assert.ok(Math.abs(duration - 4.25) < 0.001);
+  const job = await call("export_video", { duration, fps: 60, width: 160, height: 90 });
+  const result = await waitForExport(call, job.id);
+  assert.equal(result.status, "completed", JSON.stringify(result));
+  const data = await readFile(result.path);
+  const decoded = await page.evaluate(async ({ base64, frequencies, duration }) => {
+    const bytes = Uint8Array.from(atob(base64), c => c.charCodeAt(0));
+    const context = new AudioContext();
+    try {
+      const audio = await context.decodeAudioData(bytes.buffer);
+      // Compare each 50 ms window to the first. Both tones have an integer
+      // number of cycles per window, and a fixed AAC delay cancels out.
+      const levels = frequencies.map((hz, channel) => {
+        const samples = audio.getChannelData(channel);
+        let referencePhase, minimum = Infinity;
+        for (let window = 2; window < Math.floor(duration * 20) - 2; window++) {
+          const start = Math.round(window * audio.sampleRate / 20);
+          const end = Math.round((window + 1) * audio.sampleRate / 20);
+          let sin = 0, cos = 0;
+          for (let i = start; i < end; i++) {
+            const phase = 2 * Math.PI * hz * i / audio.sampleRate;
+            sin += samples[i] * Math.sin(phase);
+            cos += samples[i] * Math.cos(phase);
+          }
+          referencePhase ??= Math.atan2(cos, sin);
+          const level = 2 * (sin * Math.cos(referencePhase) + cos * Math.sin(referencePhase)) / (end - start);
+          minimum = Math.min(minimum, level);
+        }
+        return minimum;
+      });
+      return { duration: audio.duration, levels };
+    } finally { await context.close(); }
+  }, { base64: data.toString("base64"), frequencies, duration });
+  assert.ok(Math.abs(decoded.duration - duration) < 0.1, JSON.stringify(decoded));
+  assert.ok(decoded.levels.every(level => level > 0.4), JSON.stringify(decoded));
 });
