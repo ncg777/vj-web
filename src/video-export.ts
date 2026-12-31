@@ -85,7 +85,7 @@ export async function renderVideo(options: VideoOptions & {
       audioEncoder.configure(audioConfig);
     }
     let audioPosition = 0;
-    const audioLength = audio ? Math.ceil(duration * audio.sampleRate) : 0;
+    const audioLength = audio ? Math.round(duration * audio.sampleRate) : 0;
     const total = Math.ceil(duration * fps);
     for (let frame = 0; frame < total; frame++) {
       check();
@@ -96,11 +96,17 @@ export async function renderVideo(options: VideoOptions & {
       });
       try { encoder.encode(videoFrame, { keyFrame: frame % (fps * 2) === 0 }); }
       finally { videoFrame.close(); }
-      // Interleave small audio blocks with video to keep muxer memory bounded.
+      // Video frames set the pace, but AAC-LC blocks can span frame boundaries.
       if (audio && audioEncoder) {
         const end = Math.min(audioLength, Math.ceil((frame + 1) / fps * audio.sampleRate));
         while (audioPosition < end) {
-          const length = Math.min(1024, end - audioPosition);
+          // Flushing mid-stream can pad the audio and restart encoder timestamps.
+          // Let the queue drain naturally and flush only once at the end.
+          while (audioEncoder.encodeQueueSize >= 8) {
+            await new Promise<void>(resolve => setTimeout(resolve, 0));
+            check();
+          }
+          const length = Math.min(1024, audioLength - audioPosition);
           const data = new Float32Array(length * channels);
           for (let channel = 0; channel < channels; channel++) {
             const source = audio.getChannelData(channel);
@@ -114,13 +120,11 @@ export async function renderVideo(options: VideoOptions & {
             timestamp: Math.round(audioPosition * 1_000_000 / audio.sampleRate), data });
           try { audioEncoder.encode(packet); } finally { packet.close(); }
           audioPosition += length;
-          if (audioEncoder.encodeQueueSize >= 8) await audioEncoder.flush();
         }
       }
       // Bound both the encoder queue and pending upload data.
       if (encoder.encodeQueueSize >= 8 || frame % fps === fps - 1) {
         await encoder.flush();
-        await audioEncoder?.flush();
       }
       await writeQueue;
       check();
